@@ -1,63 +1,9 @@
 <!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>LAN Drop</title>
-  <link rel="stylesheet" href="app.css">
-  <link rel="icon" href="icon.png">
-  <link rel="apple-touch-icon" href="icon.png">
-  <meta name="theme-color" content="#2563eb">
-</head>
-<body>
-  <main>
-    <header>
-      <h1>LAN Drop</h1>
-      <span id="status" class="pill">Starting…</span>
-    </header>
-
-    <section id="pair" class="card">
-      <div class="pair-grid">
-        <div>
-          <h2>This device's code</h2>
-          <p id="my-code" class="code">······</p>
-          <p class="hint">Enter this code on the other device.</p>
-          <div id="qr" class="qr" aria-label="QR code to connect"></div>
-          <p id="qr-hint" class="hint"></p>
-        </div>
-        <div>
-          <h2>Connect to another device</h2>
-          <form id="connect-form">
-            <input id="code-input" inputmode="numeric" autocomplete="off" maxlength="7" placeholder="123 456" aria-label="Other device's code">
-            <button type="submit">Connect</button>
-          </form>
-          <p id="pair-error" class="error" hidden></p>
-        </div>
-      </div>
-    </section>
-
-    <section id="session" class="card" hidden>
-      <div class="session-head">
-        <div>
-          <h2>Connected to <span id="peer-name">device</span></h2>
-          <p id="path" class="hint"></p>
-        </div>
-        <button id="disconnect" class="secondary">Disconnect</button>
-      </div>
-      <label id="drop" class="drop">
-        <input id="file-input" type="file" multiple hidden>
-        <span id="drop-label"><strong>Drop files here</strong> or click to choose</span>
-      </label>
-    </section>
-
-    <section class="card">
-      <h2>Transfers</h2>
-      <ul id="transfers" class="transfers"><li class="empty">Nothing yet.</li></ul>
-    </section>
-  </main>
-  <script src="config.js"></script>
-  <script src="vendor/peerjs.min.js"></script>
-  <script src="vendor/qrcode.js"></script>
-  <script src="app.js"></script>
-</body>
-</html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LAN Drop</title>
+<style>body{font:16px/1.6 system-ui,sans-serif;max-width:40rem;margin:12vh auto;padding:0 1.25rem;color:#111}@media(prefers-color-scheme:dark){body{background:#0f1115;color:#e5e7eb}}</style>
+</head><body>
+<h1>LAN Drop</h1>
+<p>LAN Drop is now a fully offline Chrome extension. There is no hosted web app and no server — this page is no longer used.</p>
+<p>Install the extension from the project files instead.</p>
+</body></html>
