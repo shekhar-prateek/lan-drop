@@ -12,28 +12,43 @@
 <body>
   <main>
     <header>
-      <h1>LAN Drop</h1>
+      <div>
+        <h1>LAN Drop</h1>
+        <p class="whoami">You are <span id="my-name">…</span> this session</p>
+      </div>
       <span id="status" class="pill">Starting…</span>
     </header>
 
     <section id="pair" class="card">
-      <div class="pair-grid">
-        <div>
-          <h2>This device's code</h2>
-          <p id="my-code" class="code">······</p>
-          <p class="hint">Enter this code on the other device.</p>
-          <div id="qr" class="qr" aria-label="QR code to connect"></div>
-          <p id="qr-hint" class="hint"></p>
+      <p class="hint">Fully offline — no servers, no internet. Connect two devices by copying one block of text between them, once each way. Both devices must be on the same Wi-Fi.</p>
+      <div class="pair-steps">
+        <div class="pair-col">
+          <h2>Start a connection</h2>
+          <p class="hint">Do this on <strong>one</strong> device.</p>
+          <button id="create-invite">Create invite</button>
+          <div id="invite-out" hidden>
+            <p class="step">1. Copy this and paste it on the other device:</p>
+            <textarea id="invite-text" class="blob" readonly rows="3" aria-label="Invite to send"></textarea>
+            <button id="copy-invite" class="secondary">Copy invite</button>
+            <p class="step">3. Paste the reply from the other device here, then connect:</p>
+            <textarea id="reply-in" class="blob" rows="3" placeholder="Paste reply here" aria-label="Reply from the other device"></textarea>
+            <button id="finish">Connect</button>
+          </div>
         </div>
-        <div>
-          <h2>Connect to another device</h2>
-          <form id="connect-form">
-            <input id="code-input" inputmode="numeric" autocomplete="off" maxlength="7" placeholder="123 456" aria-label="Other device's code">
-            <button type="submit">Connect</button>
-          </form>
-          <p id="pair-error" class="error" hidden></p>
+        <div class="pair-col">
+          <h2>Got an invite?</h2>
+          <p class="hint">Do this on the <strong>other</strong> device.</p>
+          <p class="step">2. Paste the invite you received:</p>
+          <textarea id="invite-in" class="blob" rows="3" placeholder="Paste invite here" aria-label="Invite received"></textarea>
+          <button id="make-reply">Make reply</button>
+          <div id="reply-out" hidden>
+            <p class="step">Copy this reply back to the first device:</p>
+            <textarea id="reply-text" class="blob" readonly rows="3" aria-label="Reply to send back"></textarea>
+            <button id="copy-reply" class="secondary">Copy reply</button>
+          </div>
         </div>
       </div>
+      <p id="pair-error" class="error" hidden></p>
     </section>
 
     <section id="session" class="card" hidden>
@@ -44,10 +59,37 @@
         </div>
         <button id="disconnect" class="secondary">Disconnect</button>
       </div>
-      <label id="drop" class="drop">
-        <input id="file-input" type="file" multiple hidden>
-        <span id="drop-label"><strong>Drop files here</strong> or click to choose</span>
-      </label>
+      <div class="tabs" role="tablist">
+        <button id="tab-send" class="tab active" role="tab">Send files</button>
+        <button id="tab-share" class="tab" role="tab">Share a folder</button>
+      </div>
+
+      <div id="panel-send" class="panel">
+        <label id="drop" class="drop">
+          <input id="file-input" type="file" multiple hidden>
+          <span id="drop-label"><strong>Drop files here</strong> or click to choose</span>
+        </label>
+      </div>
+
+      <div id="panel-share" class="panel" hidden>
+        <p class="hint">Pick a folder on this device to make it browsable from <span class="peer-ref">the other device</span>. The other side can look through it and pull the files it wants. Only the folder you pick is shared, nothing else.</p>
+        <div class="share-controls">
+          <label class="btn-like">
+            <input id="folder-input" type="file" hidden webkitdirectory directory>
+            Choose folder to share
+          </label>
+          <button id="stop-share" class="secondary" hidden>Stop sharing</button>
+        </div>
+        <p id="share-status" class="hint"></p>
+      </div>
+    </section>
+
+    <section id="browse" class="card" hidden>
+      <div class="session-head">
+        <h2><span class="peer-ref">The other device</span> is sharing <span id="browse-count"></span></h2>
+        <button id="get-all" class="secondary">Download all</button>
+      </div>
+      <div id="tree" class="tree"></div>
     </section>
 
     <section class="card">
@@ -55,9 +97,6 @@
       <ul id="transfers" class="transfers"><li class="empty">Nothing yet.</li></ul>
     </section>
   </main>
-  <script src="config.js"></script>
-  <script src="vendor/peerjs.min.js"></script>
-  <script src="vendor/qrcode.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

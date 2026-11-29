@@ -50,3 +50,42 @@ a.save { margin-left: 10px; font-weight: 600; }
   .row { flex-wrap: wrap; }
   .code { font-size: 32px; }
 }
+
+/* ---- tabs ---- */
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
+.tab { background: transparent; color: var(--muted); border: 0; border-bottom: 2px solid transparent;
+  border-radius: 0; padding: 8px 12px; font-weight: 600; }
+.tab.active { color: var(--text); border-bottom-color: var(--accent); }
+.btn-like { display: inline-block; font-weight: 600; padding: 8px 16px; border-radius: 8px;
+  background: var(--accent); color: var(--accent-text); cursor: pointer; }
+.share-controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 12px 0 8px; }
+
+/* ---- shared-folder browser ---- */
+.tree { font-size: 14px; }
+.tree details { margin-left: 14px; }
+.tree > details, .tree > .file { margin-left: 0; }
+.tree summary { cursor: pointer; padding: 4px 0; font-weight: 600; list-style: none; display: flex; align-items: center; gap: 6px; }
+.tree summary::-webkit-details-marker { display: none; }
+.tree summary::before { content: "▸"; color: var(--muted); transition: transform .1s; }
+.tree details[open] > summary::before { transform: rotate(90deg); }
+.tree summary .folder-get { margin-left: auto; }
+.tree .file { display: flex; align-items: center; gap: 10px; padding: 4px 0 4px 20px; }
+.tree .file .fname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree .file .fsize { color: var(--muted); white-space: nowrap; }
+.tree .file .get { margin-left: auto; }
+.tree button.get, .tree button.folder-get { font-size: 13px; padding: 3px 10px; }
+.tree button[disabled] { opacity: .5; }
+
+/* ---- offline pairing ---- */
+.whoami { color: var(--muted); font-size: 12px; margin: 2px 0 0; }
+.whoami span { color: var(--text); font-weight: 600; }
+.pair-steps { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 12px; }
+@media (max-width: 620px) { .pair-steps { grid-template-columns: 1fr; } }
+.pair-col { min-width: 0; }
+.pair-col h2 { margin-bottom: 2px; }
+.pair-col > button { margin-top: 4px; }
+.step { font-size: 13px; font-weight: 600; margin: 12px 0 4px; }
+textarea.blob { width: 100%; box-sizing: border-box; font: 12px/1.4 ui-monospace, monospace;
+  padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text);
+  resize: vertical; word-break: break-all; }
+#invite-out button, #reply-out button, #make-reply { margin-top: 6px; }

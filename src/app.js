@@ -1,59 +1,63 @@
-// LAN Drop: peer-to-peer file transfer between browsers over WebRTC.
+// LAN Drop: fully offline, peer-to-peer file transfer between browsers.
 //
-// Pairing: each device registers with the PeerJS broker under an id derived
-// from a 6-digit code. The broker is only used to exchange connection details;
-// file bytes go directly between the two browsers (over the local network when
-// both are on the same Wi-Fi).
+// No servers of any kind: no signaling/rendezvous server and no STUN/TURN.
+// Two devices pair by copying one block of text between them, once each way
+// (a WebRTC offer and answer). Candidates are gathered locally, so on the same
+// Wi-Fi the connection is direct over the LAN. Nothing is stored between
+// sessions, and each device shows a random codename, never a real hostname.
 //
 // Wire protocol over one ordered, reliable data channel:
 //   string  {"t":"hello","name":...}
 //   string  {"t":"file","id","name","size","mime"}   then N binary chunks
 //   string  {"t":"end","id"}
 //   string  {"t":"ack","id"}                           receiver confirms
-//   string  {"t":"cancel","id"}
+//
+// Browse-and-pull: one side shares a folder it picks, the other browses and pulls.
+//   string  {"t":"catalog","root","entries":[{cid,path,size}]}  sharer -> browser
+//   string  {"t":"catalog-end"}                                  sharer stops sharing
+//   string  {"t":"request","cids":[...]}                         browser -> sharer
+// A requested file then comes back over the normal file/chunks/end protocol.
 
 (() => {
   "use strict";
 
-  const ID_PREFIX = "landrop-v1-";
   const CHUNK = 64 * 1024;
   const HIGH_WATER = 4 * 1024 * 1024; // pause sending when this much is buffered
   const LOW_WATER = 1 * 1024 * 1024;
 
   const $ = (id) => document.getElementById(id);
   const ui = {
-    status: $("status"), myCode: $("my-code"), qr: $("qr"), qrHint: $("qr-hint"),
-    form: $("connect-form"), codeInput: $("code-input"), pairError: $("pair-error"),
-    pair: $("pair"), session: $("session"), peerName: $("peer-name"), path: $("path"),
-    disconnect: $("disconnect"), drop: $("drop"), fileInput: $("file-input"), transfers: $("transfers"),
+    status: $("status"),
+    pair: $("pair"), pairError: $("pair-error"),
+    createInvite: $("create-invite"), inviteOut: $("invite-out"), inviteText: $("invite-text"),
+    copyInvite: $("copy-invite"), replyIn: $("reply-in"), finish: $("finish"),
+    inviteIn: $("invite-in"), makeReply: $("make-reply"), replyOut: $("reply-out"),
+    replyText: $("reply-text"), copyReply: $("copy-reply"),
+    session: $("session"), peerName: $("peer-name"), path: $("path"), disconnect: $("disconnect"),
+    drop: $("drop"), fileInput: $("file-input"), transfers: $("transfers"),
+    tabSend: $("tab-send"), tabShare: $("tab-share"), panelSend: $("panel-send"), panelShare: $("panel-share"),
+    folderInput: $("folder-input"), stopShare: $("stop-share"), shareStatus: $("share-status"),
+    browse: $("browse"), browseCount: $("browse-count"), getAll: $("get-all"), tree: $("tree"),
+    myName: $("my-name"),
   };
 
-  const isExtension = location.protocol === "chrome-extension:";
-  const webAppUrl = isExtension
-    ? (window.LANDROP_CONFIG?.webAppUrl || "")
-    : location.origin + location.pathname;
-
+  // A random codename for this device, generated fresh each session. Never a
+  // real hostname or OS name.
   const deviceName = (() => {
-    const ua = navigator.userAgent;
-    const os = /iPhone/.test(ua) ? "iPhone"
-      : /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? "iPad"
-      : /Android/.test(ua) ? "Android"
-      : /Windows/.test(ua) ? "Windows"
-      : /Mac OS X/.test(ua) ? "Mac"
-      : /CrOS/.test(ua) ? "Chromebook"
-      : /Linux/.test(ua) ? "Linux" : "Device";
-    const browser = /Edg\//.test(ua) ? "Edge"
-      : /Firefox\/|FxiOS/.test(ua) ? "Firefox"
-      : /CriOS|Chrome\//.test(ua) ? "Chrome"
-      : /Safari\//.test(ua) ? "Safari" : "browser";
-    return `${os} · ${browser}`;
+    const adj = ["Amber", "Brisk", "Calm", "Dusty", "Early", "Fuzzy", "Glad", "Hazel", "Ivory",
+      "Jolly", "Keen", "Lucky", "Misty", "Noble", "Olive", "Plucky", "Quiet", "Rusty", "Swift", "Teal"];
+    const noun = ["Otter", "Finch", "Maple", "Comet", "Willow", "Badger", "Heron", "Cedar", "Falcon",
+      "Marble", "Pebble", "Raven", "Sparrow", "Thistle", "Walrus", "Yarrow", "Beacon", "Lantern", "Harbor", "Meadow"];
+    const r = (a) => a[crypto.getRandomValues(new Uint32Array(1))[0] % a.length];
+    return `${r(adj)} ${r(noun)}`;
   })();
 
-  let peer = null;
-  let conn = null;
-  let myCode = "";
+  let pc = null;
+  let dc = null;
   let sendQueue = Promise.resolve();
   let incoming = null; // { id, name, size, mime, parts, received, row }
+
+  const isOpen = () => dc && dc.readyState === "open";
 
   // ---------- status / UI helpers ----------
 
@@ -69,8 +73,6 @@
     do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
     return n.toFixed(n < 10 ? 1 : 0) + " " + u[i];
   }
-
-  function fmtCode(c) { return c.slice(0, 3) + " " + c.slice(3); }
 
   function addRow(direction, name, size) {
     const empty = ui.transfers.querySelector(".empty");
@@ -104,141 +106,213 @@
     };
   }
 
-  function renderQR(text) {
-    const qr = qrcode(0, "M");
-    qr.addData(text);
-    qr.make();
-    ui.qr.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
+  // ---------- offline pairing (manual offer/answer) ----------
+
+  // Encode a session description to a compact copy-paste string. Gzip + base64
+  // keeps the block small; falls back to plain base64 if compression is absent.
+  async function encode(desc) {
+    const json = JSON.stringify({ t: desc.type, s: desc.sdp });
+    try {
+      const cs = new CompressionStream("gzip");
+      const buf = await new Response(new Blob([json]).stream().pipeThrough(cs)).arrayBuffer();
+      return "LD1:" + bytesToB64(new Uint8Array(buf));
+    } catch {
+      return "LD0:" + btoa(unescape(encodeURIComponent(json)));
+    }
   }
 
-  // ---------- pairing ----------
-
-  // Optional self-hosted broker: open app.html?broker=host:port[&insecure=1]
-  // (runs github.com/peers/peerjs-server). Defaults to the free PeerJS cloud.
-  function brokerOptions() {
-    const q = new URLSearchParams(location.search);
-    const b = q.get("broker");
-    if (!b) return {};
-    const [host, port] = b.split(":");
-    const secure = q.get("insecure") !== "1";
-    return { host, port: Number(port) || (secure ? 443 : 80), path: q.get("path") || "/", secure };
+  async function decode(text) {
+    text = (text || "").trim();
+    let json;
+    if (text.startsWith("LD1:")) {
+      const ds = new DecompressionStream("gzip");
+      json = await new Response(new Blob([b64ToBytes(text.slice(4))]).stream().pipeThrough(ds)).text();
+    } else if (text.startsWith("LD0:")) {
+      json = decodeURIComponent(escape(atob(text.slice(4))));
+    } else {
+      json = text; // tolerate a raw pasted JSON description
+    }
+    const d = JSON.parse(json);
+    return { type: d.t || d.type, sdp: d.s || d.sdp };
   }
 
-  function randomCode() {
-    const n = crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000;
-    return String(n).padStart(6, "0");
+  function bytesToB64(bytes) {
+    let s = "";
+    for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+    return btoa(s);
+  }
+  function b64ToBytes(str) {
+    const bin = atob(str);
+    const b = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
+    return b;
   }
 
-  function startPeer() {
-    myCode = randomCode();
-    ui.myCode.textContent = "······";
-    setStatus("Connecting to pairing service…");
-    peer = new Peer(ID_PREFIX + myCode, { debug: 1, ...brokerOptions() });
-
-    peer.on("open", () => {
-      ui.myCode.textContent = fmtCode(myCode);
-      if (webAppUrl) {
-        renderQR(`${webAppUrl}#${myCode}`);
-        ui.qrHint.textContent = "Or scan with a phone's camera to open LAN Drop there and connect.";
-      } else {
-        ui.qr.hidden = true;
-        ui.qrHint.textContent = "";
-      }
-      if (!conn) setStatus("Ready to pair");
-      // Opened from a QR code (…#123456): connect straight away.
-      const hashCode = location.hash.replace(/\D/g, "");
-      if (hashCode.length === 6 && !conn) {
-        history.replaceState(null, "", location.pathname + location.search);
-        connectTo(hashCode);
-      }
+  // Wait until ICE gathering finishes, so the description we export already
+  // contains the local candidates (no trickle, since there's no signaling link).
+  function gatherComplete(peer) {
+    return new Promise((resolve) => {
+      if (peer.iceGatheringState === "complete") return resolve();
+      const check = () => {
+        if (peer.iceGatheringState === "complete") {
+          peer.removeEventListener("icegatheringstatechange", check);
+          resolve();
+        }
+      };
+      peer.addEventListener("icegatheringstatechange", check);
+      setTimeout(resolve, 3000); // safety: host-only gathering is near-instant
     });
+  }
 
-    peer.on("connection", (c) => {
-      if (conn && conn.open) { c.on("open", () => c.close()); return; } // one peer at a time
-      attach(c);
-    });
+  function newPeer() {
+    const peer = new RTCPeerConnection({ iceServers: [] }); // LAN only, no STUN/TURN
+    peer.onconnectionstatechange = () => {
+      const s = peer.connectionState;
+      if (s === "failed") onClosed("Connection failed");
+      else if (s === "disconnected" || s === "closed") onClosed("Disconnected");
+    };
+    return peer;
+  }
 
-    peer.on("disconnected", () => {
-      // Lost the broker. An existing peer-to-peer connection keeps working;
-      // reconnect so we stay discoverable.
-      if (!peer.destroyed) setTimeout(() => !peer.destroyed && peer.reconnect(), 1500);
-    });
+  function resetPeer() {
+    try { if (dc) dc.close(); } catch {}
+    try { if (pc) pc.close(); } catch {}
+    dc = null;
+    pc = null;
+  }
 
-    peer.on("error", (err) => {
-      console.warn("peer error", err.type, err);
-      if (err.type === "unavailable-id") { peer.destroy(); startPeer(); return; }
-      if (err.type === "peer-unavailable") { showPairError("No device found with that code. Check it and try again."); return; }
-      if (err.type === "network" || err.type === "server-error" || err.type === "socket-error") {
-        setStatus("Pairing service unreachable", "err");
-        return;
-      }
-      showPairError(err.message || String(err));
-    });
+  // Device A: create the invite (offer).
+  ui.createInvite.addEventListener("click", async () => {
+    showPairError("");
+    resetPeer();
+    try {
+      pc = newPeer();
+      setupDataChannel(pc.createDataChannel("data", { ordered: true }));
+      await pc.setLocalDescription(await pc.createOffer());
+      await gatherComplete(pc);
+      ui.inviteText.value = await encode(pc.localDescription);
+      ui.inviteOut.hidden = false;
+      ui.createInvite.disabled = true;
+      setStatus("Waiting for reply…");
+    } catch (e) {
+      console.warn(e);
+      showPairError("Couldn't create an invite. Reload the panel and try again.");
+    }
+  });
+
+  // Device A: apply the reply (answer) from device B.
+  ui.finish.addEventListener("click", async () => {
+    const t = ui.replyIn.value.trim();
+    if (!t) return showPairError("Paste the reply from the other device first.");
+    if (!pc) return showPairError("Create an invite first.");
+    try {
+      await pc.setRemoteDescription(await decode(t));
+      setStatus("Connecting…");
+    } catch (e) {
+      console.warn(e);
+      showPairError("That reply didn't look right. Copy the whole block and try again.");
+    }
+  });
+
+  // Device B: paste the invite, produce a reply (answer).
+  ui.makeReply.addEventListener("click", async () => {
+    const t = ui.inviteIn.value.trim();
+    if (!t) return showPairError("Paste the invite from the other device first.");
+    showPairError("");
+    resetPeer();
+    try {
+      pc = newPeer();
+      pc.ondatachannel = (e) => setupDataChannel(e.channel);
+      await pc.setRemoteDescription(await decode(t));
+      await pc.setLocalDescription(await pc.createAnswer());
+      await gatherComplete(pc);
+      ui.replyText.value = await encode(pc.localDescription);
+      ui.replyOut.hidden = false;
+      ui.makeReply.disabled = true;
+      setStatus("Connecting…");
+    } catch (e) {
+      console.warn(e);
+      showPairError("That invite didn't look right. Copy the whole block and try again.");
+    }
+  });
+
+  ui.copyInvite.addEventListener("click", () => copy(ui.inviteText, ui.copyInvite));
+  ui.copyReply.addEventListener("click", () => copy(ui.replyText, ui.copyReply));
+
+  async function copy(area, btn) {
+    const label = btn.textContent;
+    try {
+      await navigator.clipboard.writeText(area.value);
+    } catch {
+      area.select();
+      try { document.execCommand("copy"); } catch {}
+    }
+    btn.textContent = "Copied";
+    setTimeout(() => { btn.textContent = label; }, 1500);
   }
 
   function showPairError(msg) {
-    ui.pairError.textContent = msg;
+    ui.pairError.textContent = msg || "";
     ui.pairError.hidden = !msg;
-    ui.form.querySelector("button").disabled = false;
-    if (!conn) setStatus("Ready to pair");
   }
 
-  ui.codeInput.addEventListener("input", () => {
-    const digits = ui.codeInput.value.replace(/\D/g, "").slice(0, 6);
-    ui.codeInput.value = digits.length > 3 ? fmtCode(digits) : digits;
-  });
-
-  ui.form.addEventListener("submit", (e) => {
-    e.preventDefault();
-    connectTo(ui.codeInput.value.replace(/\D/g, ""));
-  });
-
-  function connectTo(code) {
-    if (code.length !== 6) return showPairError("Codes are 6 digits.");
-    if (code === myCode) return showPairError("That's this device's own code.");
-    if (!peer || !peer.open) return showPairError("Still connecting to the pairing service, try again in a moment.");
+  function resetPairUI() {
+    ui.inviteOut.hidden = true;
+    ui.replyOut.hidden = true;
+    ui.createInvite.disabled = false;
+    ui.makeReply.disabled = false;
+    ui.inviteText.value = "";
+    ui.replyText.value = "";
+    ui.inviteIn.value = "";
+    ui.replyIn.value = "";
     showPairError("");
-    ui.form.querySelector("button").disabled = true;
-    setStatus("Connecting…");
-    attach(peer.connect(ID_PREFIX + code, { reliable: true, serialization: "raw" }));
   }
 
   // ---------- connection ----------
 
-  function attach(c) {
-    conn = c;
-    c.on("open", () => {
-      const dc = c.dataChannel;
-      dc.binaryType = "arraybuffer";
-      dc.bufferedAmountLowThreshold = LOW_WATER;
-      send({ t: "hello", name: deviceName });
-      ui.pair.hidden = true;
-      ui.session.hidden = false;
-      ui.form.querySelector("button").disabled = false;
-      ui.codeInput.value = "";
-      setStatus("Connected", "ok");
-      describePath(c);
-    });
-    c.on("data", onData);
-    c.on("close", () => onClosed("Disconnected"));
-    c.on("error", (err) => { console.warn("conn error", err); onClosed("Connection error"); });
+  function setupDataChannel(channel) {
+    dc = channel;
+    dc.binaryType = "arraybuffer";
+    try { dc.bufferedAmountLowThreshold = LOW_WATER; } catch {}
+    dc.onopen = onConnected;
+    dc.onmessage = (e) => onData(e.data);
+    dc.onclose = () => onClosed("Disconnected");
+    dc.onerror = (e) => console.warn("data channel error", e);
   }
 
+  function onConnected() {
+    send({ t: "hello", name: deviceName });
+    ui.pair.hidden = true;
+    ui.session.hidden = false;
+    setStatus("Connected", "ok");
+    describePath();
+  }
+
+  let closing = false;
   function onClosed(reason) {
-    if (!conn) return;
-    conn = null;
+    if (closing) return;
+    if (ui.session.hidden && !pc) return; // nothing to tear down
+    closing = true;
     if (incoming) { incoming.row.fail("Interrupted"); incoming = null; }
+    stopSharing();
+    hideCatalog();
+    selectTab("send");
+    for (const el of document.querySelectorAll(".peer-ref")) el.textContent = "the other device";
+    ui.peerName.textContent = "device";
+    resetPeer();
+    resetPairUI();
     ui.session.hidden = true;
     ui.pair.hidden = false;
-    setStatus(reason === "Disconnected" ? "Ready to pair" : reason, reason === "Disconnected" ? "" : "err");
+    setStatus(reason && reason !== "Disconnected" ? reason : "Offline — ready", reason && reason !== "Disconnected" ? "err" : "");
+    closing = false;
   }
 
-  ui.disconnect.addEventListener("click", () => { conn?.close(); onClosed("Disconnected"); });
+  ui.disconnect.addEventListener("click", () => onClosed("Disconnected"));
 
   // Tell the user whether bytes are going over the LAN directly.
-  async function describePath(c) {
+  async function describePath() {
     try {
-      const stats = await c.peerConnection.getStats();
+      const stats = await pc.getStats();
       let pair = null;
       stats.forEach((s) => {
         if (s.type === "transport" && s.selectedCandidatePairId) pair = stats.get(s.selectedCandidatePairId);
@@ -247,25 +321,24 @@
       const local = pair && stats.get(pair.localCandidateId);
       const remote = pair && stats.get(pair.remoteCandidateId);
       const types = [local?.candidateType, remote?.candidateType];
-      if (types.includes("relay")) ui.path.textContent = "Connected through a relay server.";
-      else if (types.every((t) => t === "host")) ui.path.textContent = "Direct connection over your local network.";
+      if (types.every((t) => t === "host")) ui.path.textContent = "Direct connection over your local network.";
       else if (pair) ui.path.textContent = "Direct peer-to-peer connection.";
     } catch (e) {
       console.debug("stats unavailable", e);
     }
   }
 
-  // Write straight to the data channel (bypassing PeerJS's own send buffer) so
-  // control messages and binary chunks can never be reordered.
-  function send(obj) { conn.dataChannel.send(JSON.stringify(obj)); }
+  function send(obj) {
+    if (isOpen()) dc.send(JSON.stringify(obj));
+  }
 
   // ---------- sending ----------
 
-  function waitForDrain(dc) {
-    if (dc.bufferedAmount < HIGH_WATER) return Promise.resolve();
+  function waitForDrain(channel) {
+    if (channel.bufferedAmount < HIGH_WATER) return Promise.resolve();
     return new Promise((resolve) => {
-      const done = () => { dc.removeEventListener("bufferedamountlow", done); resolve(); };
-      dc.addEventListener("bufferedamountlow", done);
+      const done = () => { channel.removeEventListener("bufferedamountlow", done); resolve(); };
+      channel.addEventListener("bufferedamountlow", done);
     });
   }
 
@@ -276,9 +349,8 @@
   }
 
   async function sendFile(file) {
-    if (!conn || !conn.open) return;
-    const c = conn;
-    const dc = c.dataChannel;
+    if (!isOpen()) return;
+    const ch = dc;
     const id = crypto.randomUUID();
     const row = addRow("out", file.name, file.size);
     row.progress(0);
@@ -286,10 +358,10 @@
     let offset = 0;
     try {
       while (offset < file.size) {
-        if (conn !== c || !c.open) throw new Error("Interrupted");
-        await waitForDrain(dc);
+        if (dc !== ch || ch.readyState !== "open") throw new Error("Interrupted");
+        await waitForDrain(ch);
         const buf = await file.slice(offset, offset + CHUNK).arrayBuffer();
-        dc.send(buf);
+        ch.send(buf);
         offset += buf.byteLength;
         row.progress(offset);
       }
@@ -335,9 +407,12 @@
 
   function handleControl(msg) {
     switch (msg.t) {
-      case "hello":
-        ui.peerName.textContent = String(msg.name || "device").slice(0, 60);
+      case "hello": {
+        const name = String(msg.name || "device").slice(0, 60);
+        ui.peerName.textContent = name;
+        for (const el of document.querySelectorAll(".peer-ref")) el.textContent = name;
         break;
+      }
       case "file":
         incoming = {
           id: msg.id, name: safeName(msg.name), size: Number(msg.size) || 0,
@@ -361,6 +436,15 @@
         pendingAcks.get(msg.id)?.();
         pendingAcks.delete(msg.id);
         break;
+      case "catalog":
+        showCatalog(msg);
+        break;
+      case "catalog-end":
+        hideCatalog();
+        break;
+      case "request":
+        serveRequest(msg.cids);
+        break;
     }
   }
 
@@ -379,12 +463,157 @@
   }
 
   window.addEventListener("beforeunload", (e) => {
-    if (incoming || (conn && conn.open && ui.transfers.querySelector("progress"))) { e.preventDefault(); e.returnValue = ""; }
+    if (incoming || (isOpen() && ui.transfers.querySelector("progress"))) { e.preventDefault(); e.returnValue = ""; }
   });
 
+  // ---------- tabs ----------
+
+  function selectTab(which) {
+    const share = which === "share";
+    ui.tabShare.classList.toggle("active", share);
+    ui.tabSend.classList.toggle("active", !share);
+    ui.panelShare.hidden = !share;
+    ui.panelSend.hidden = share;
+  }
+  ui.tabSend.addEventListener("click", () => selectTab("send"));
+  ui.tabShare.addEventListener("click", () => selectTab("share"));
+
+  // ---------- host side: share a folder ----------
+
+  let sharedFiles = new Map(); // cid -> File
+
+  ui.folderInput.addEventListener("change", () => {
+    const list = [...ui.folderInput.files];
+    ui.folderInput.value = "";
+    shareFileList(list);
+  });
+
+  function shareFileList(list) {
+    const files = list.filter((f) => f.size >= 0 && !/(^|\/)\.[^/]/.test(f.webkitRelativePath || ""));
+    if (!files.length) return;
+    sharedFiles = new Map();
+    const entries = files.map((f, i) => {
+      const cid = String(i);
+      sharedFiles.set(cid, f);
+      return { cid, path: f.webkitRelativePath || f.name, size: f.size };
+    });
+    const root = (files[0].webkitRelativePath || "").split("/")[0] || "folder";
+    const total = entries.reduce((s, e) => s + e.size, 0);
+    send({ t: "catalog", root, entries });
+    ui.shareStatus.textContent = `Sharing “${root}” — ${entries.length} file${entries.length === 1 ? "" : "s"}, ${fmtBytes(total)}. The other device can browse and pull from it.`;
+    ui.stopShare.hidden = false;
+  }
+
+  // Test seam: ?e2e=1 lets the automated test drive sharing with in-page
+  // file-like objects, since headless browsers can't populate a real
+  // <input webkitdirectory>. Inert without the flag.
+  if (new URLSearchParams(location.search).get("e2e") === "1") {
+    window.__landrop = { shareFileList };
+  }
+
+  ui.stopShare.addEventListener("click", stopSharing);
+
+  function stopSharing() {
+    if (!sharedFiles.size && ui.stopShare.hidden) return;
+    sharedFiles = new Map();
+    ui.stopShare.hidden = true;
+    ui.shareStatus.textContent = "";
+    if (isOpen()) send({ t: "catalog-end" });
+  }
+
+  function serveRequest(cids) {
+    if (!Array.isArray(cids)) return;
+    for (const cid of cids) {
+      const f = sharedFiles.get(String(cid));
+      if (f) sendQueue = sendQueue.then(() => sendFile(f)).catch((e) => console.warn(e));
+    }
+  }
+
+  // ---------- browser side: browse a shared folder ----------
+
+  let catalogCids = [];
+
+  function hideCatalog() {
+    ui.browse.hidden = true;
+    ui.tree.innerHTML = "";
+  }
+
+  function showCatalog(msg) {
+    const entries = Array.isArray(msg.entries) ? msg.entries : [];
+    if (!entries.length) return hideCatalog();
+    const total = entries.reduce((s, e) => s + (Number(e.size) || 0), 0);
+    catalogCids = entries.map((e) => String(e.cid));
+    ui.browseCount.textContent = `“${String(msg.root || "folder").slice(0, 80)}” — ${entries.length} file${entries.length === 1 ? "" : "s"}, ${fmtBytes(total)}`;
+    ui.tree.innerHTML = "";
+    ui.tree.append(renderNode(buildTree(entries)));
+    ui.browse.hidden = false;
+  }
+
+  function buildTree(entries) {
+    const root = { dirs: new Map(), files: [] };
+    for (const e of entries) {
+      const parts = String(e.path || "").split("/").filter(Boolean);
+      const name = parts.pop() || "file";
+      let node = root;
+      // Skip the top-level folder name so the shared folder itself isn't an extra level.
+      for (const part of parts.slice(1)) {
+        if (!node.dirs.has(part)) node.dirs.set(part, { dirs: new Map(), files: [] });
+        node = node.dirs.get(part);
+      }
+      node.files.push({ cid: String(e.cid), name, size: Number(e.size) || 0 });
+    }
+    return root;
+  }
+
+  function collectCids(node) {
+    let ids = node.files.map((f) => f.cid);
+    for (const d of node.dirs.values()) ids = ids.concat(collectCids(d));
+    return ids;
+  }
+
+  function renderNode(node) {
+    const frag = document.createDocumentFragment();
+    for (const [name, child] of [...node.dirs.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      const d = document.createElement("details");
+      const sum = document.createElement("summary");
+      sum.append(document.createTextNode("📁 " + name));
+      const gb = document.createElement("button");
+      gb.className = "folder-get"; gb.textContent = "Get all";
+      gb.addEventListener("click", (e) => { e.preventDefault(); request(collectCids(child), gb); });
+      sum.append(gb);
+      d.append(sum, renderNode(child));
+      frag.append(d);
+    }
+    for (const f of node.files.sort((a, b) => a.name.localeCompare(b.name))) {
+      const row = document.createElement("div");
+      row.className = "file";
+      const n = document.createElement("span"); n.className = "fname"; n.textContent = "📄 " + f.name;
+      const s = document.createElement("span"); s.className = "fsize"; s.textContent = fmtBytes(f.size);
+      const b = document.createElement("button"); b.className = "get"; b.textContent = "Get";
+      b.addEventListener("click", () => request([f.cid], b));
+      row.append(n, s, b);
+      frag.append(row);
+    }
+    return frag;
+  }
+
+  function request(cids, btn) {
+    if (!isOpen() || !cids.length) return;
+    send({ t: "request", cids });
+    if (btn) {
+      const label = btn.textContent;
+      btn.disabled = true; btn.textContent = "Requested…";
+      setTimeout(() => { btn.disabled = false; btn.textContent = label; }, 2500);
+    }
+  }
+
+  ui.getAll.addEventListener("click", () => request(catalogCids, ui.getAll));
+
+  // ---------- init ----------
+
+  if (ui.myName) ui.myName.textContent = deviceName;
   if (matchMedia("(hover: none)").matches) {
     document.getElementById("drop-label").innerHTML = "<strong>Tap to choose files</strong>";
   }
-
-  startPeer();
+  setStatus("Offline — ready");
 })();
